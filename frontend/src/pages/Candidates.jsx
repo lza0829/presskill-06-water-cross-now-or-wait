@@ -12,6 +12,11 @@ export default function Candidates() {
       <p className="lead">按压规排序键排出可杀队列。受护进程沉底。</p>
       {err && <div className="err">{err}</div>}
       <div className="muted" style={{ marginBottom: 10 }}>排序键 {(data?.压规 || {}).sort_key || "-"} · 触发分 {(data?.压规 || {}).trigger_score ?? "-"}</div>
+      <div className="grid" style={{ marginBottom: 12 }}>
+        <div className="card"><h2>危线</h2><div className="metric kill">{data?.水位?.crit_pct ?? "-"}</div></div>
+        <div className="card"><h2>半压</h2><div className="metric">{data?.半压?.有无 ?? "-"}</div><div className="muted">听法 {data?.半压?.听法 ?? "无"}</div></div>
+        <div className="card"><h2>放行口径</h2><div style={{ fontSize: 16 }}>{data?.处决口径?.口径 ?? "-"}</div><div className="muted">{data?.处决口径?.说明 ?? "-"}</div></div>
+      </div>
       <div className="card">
         <table>
           <thead><tr><th>ID</th><th>进程</th><th>RSS</th><th>OOM分</th><th>受护</th><th>可杀</th><th>群组</th></tr></thead>

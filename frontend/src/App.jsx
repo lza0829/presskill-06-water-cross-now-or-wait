@@ -1,29 +1,29 @@
 import React from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
-import Pressure from "./pages/Pressure";
+import Half from "./pages/Half";
+import Watermark from "./pages/Watermark";
 import Candidates from "./pages/Candidates";
 import Kill from "./pages/Kill";
+import Trail from "./pages/Trail";
+import Pressure from "./pages/Pressure";
+import Rules from "./pages/Rules";
 import Throttle from "./pages/Throttle";
 import Protect from "./pages/Protect";
 import Groups from "./pages/Groups";
-import Watermark from "./pages/Watermark";
-import Rules from "./pages/Rules";
-import Trail from "./pages/Trail";
-import Half from "./pages/Half";
 import Verify from "./pages/Verify";
 import Reclaim from "./pages/Reclaim";
 
 const links = [
   ["/", "压感"],
+  ["/half", "半压"],
+  ["/watermark", "水位改高"],
   ["/candidates", "候选"],
   ["/kill", "处决"],
+  ["/trail", "杀迹"],
+  ["/rules", "压规"],
   ["/throttle", "限流"],
   ["/protect", "护名"],
   ["/groups", "群组"],
-  ["/watermark", "水位"],
-  ["/rules", "压规"],
-  ["/trail", "杀迹"],
-  ["/half", "半压"],
   ["/verify", "对读"],
   ["/reclaim", "急释"]
 ];

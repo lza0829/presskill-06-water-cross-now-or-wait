@@ -41,6 +41,7 @@ class WatermarkIn(BaseModel):
     low_pct: float | None = None
     high_pct: float | None = None
     crit_pct: float | None = None
+    listen: str | None = None
 
 
 class RulesIn(BaseModel):
@@ -110,7 +111,14 @@ def candidates():
     with db() as conn:
         nid = om.active_node_id(conn)
         items = om.list_candidates(conn, nid)
-        return {"节点": nid, "候选": items, "压规": om.get_rules(conn)}
+        return {
+            "节点": nid,
+            "候选": items,
+            "压规": om.get_rules(conn),
+            "水位": om.get_watermarks(conn, nid),
+            "半压": om.half_state(conn, nid),
+            "处决口径": om.kill_basis(conn, nid, float((om.get_pressure(conn, nid) or {}).get("score") or 0)),
+        }
 
 
 @router.get("/处决")
@@ -137,8 +145,11 @@ def do_kill(body: KillIn):
         if not proc:
             raise HTTPException(404, "进程不存在")
         name = proc["name"]
+        basis = om.kill_basis(conn, nid, score)
         result = "成功"
-        if rules.get("frozen") == "是":
+        if not basis["允许"]:
+            result = f"失败:{basis['口径']}"
+        elif rules.get("frozen") == "是":
             result = "失败:压规已冻结"
         elif rules.get("allow_kill") != "是" or rules.get("throttle_only") == "是":
             result = "失败:仅限流禁处决"
@@ -156,12 +167,25 @@ def do_kill(body: KillIn):
             om.bump_pressure(conn, nid, -int(proc["rss_mb"]))
             score = float(om.get_pressure(conn, nid).get("score") or 0)
         conn.execute(
-            "INSERT INTO kill_log(node_id, proc_id, proc_name, result, score_seen, at) VALUES (?,?,?,?,?,?)",
-            (nid, body.proc_id, name, result, score, now()),
+            "INSERT INTO kill_log(node_id, proc_id, proc_name, result, score_seen, at, basis, change_id, listen_policy) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                nid, body.proc_id, name, result, score, now(),
+                basis["口径"], om.latest_change(conn, nid).get("id"),
+                (om.half_state(conn, nid) or {}).get("听法", ""),
+            ),
         )
-        om.add_event(conn, nid, "处决", f"{result}|{name}")
+        om.record_change_exec(conn, nid, result, basis["口径"])
+        om.add_event(conn, nid, "处决", f"{result}|{name}|口径{basis['口径']}")
         om.refresh_verify(conn, nid)
-        return {"结果": result, "进程": name, "压感分": score}
+        return {
+            "结果": result,
+            "进程": name,
+            "压感分": score,
+            "口径": basis["口径"],
+            "说明": basis["说明"],
+            "半压": om.half_state(conn, nid),
+        }
 
 
 @router.get("/限流")
@@ -277,7 +301,13 @@ def group_move(body: GroupMoveIn):
 def watermarks_get():
     with db() as conn:
         nid = om.active_node_id(conn)
-        return {"节点": nid, "水位": om.get_watermarks(conn, nid)}
+        return {
+            "节点": nid,
+            "水位": om.get_watermarks(conn, nid),
+            "半压": om.half_state(conn, nid),
+            "最近改线": om.latest_change(conn, nid),
+            "处决口径": om.kill_basis(conn, nid, float((om.get_pressure(conn, nid) or {}).get("score") or 0)),
+        }
 
 
 @router.post("/水位")
@@ -288,13 +318,18 @@ def watermarks_set(body: WatermarkIn):
         low = body.low_pct if body.low_pct is not None else cur["low_pct"]
         high = body.high_pct if body.high_pct is not None else cur["high_pct"]
         crit = body.crit_pct if body.crit_pct is not None else cur["crit_pct"]
-        conn.execute(
-            "UPDATE watermarks SET low_pct=?, high_pct=?, crit_pct=? WHERE node_id=?",
-            (low, high, crit, nid),
-        )
-        om.add_event(conn, nid, "改水位", f"{low}/{high}/{crit}")
-        om.refresh_verify(conn, nid)
-        return {"节点": nid, "水位": om.get_watermarks(conn, nid)}
+        try:
+            ch = om.apply_waterline(conn, nid, low, high, crit, body.listen)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        hs = om.half_state(conn, nid)
+        return {
+            "节点": nid,
+            "水位": om.get_watermarks(conn, nid),
+            "半压": hs,
+            "改线": ch,
+            "听法": ch.get("listen_policy"),
+        }
 
 
 @router.get("/压规")
@@ -336,10 +371,15 @@ def events_list():
 def inflight_list():
     with db() as conn:
         nid = om.active_node_id(conn)
-        rows = conn.execute(
-            "SELECT * FROM inflight WHERE node_id=? ORDER BY id DESC LIMIT 30", (nid,)
-        ).fetchall()
-        return {"节点": nid, "半压": [row_dict(r) for r in rows]}
+        rows = om.half_rows(conn, nid)
+        return {
+            "节点": nid,
+            "半压": rows,
+            "半压态": om.half_state(conn, nid),
+            "水位": om.get_watermarks(conn, nid),
+            "最近改线": om.latest_change(conn, nid),
+            "处决口径": om.kill_basis(conn, nid, float((om.get_pressure(conn, nid) or {}).get("score") or 0)),
+        }
 
 
 @router.post("/半压")
@@ -348,11 +388,13 @@ def inflight_open(body: InflightIn):
         nid = om.active_node_id(conn)
         p = om.get_pressure(conn, nid)
         conn.execute(
-            "INSERT INTO inflight(node_id, kind, target, state, score_at_start, at) VALUES (?,?,?,?,?,?)",
-            (nid, body.kind, body.target, "进行中", float(p.get("score") or 0), now()),
+            "INSERT INTO inflight(node_id, kind, target, state, score_at_start, at, target_len, listen_policy, basis) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (nid, body.kind, body.target, "进行中", float(p.get("score") or 0), now(), len(body.target), "无", "常压"),
         )
-        om.add_event(conn, nid, "半压开", body.target)
-        return {"结果": "成功"}
+        om.add_event(conn, nid, "半压开", f"{body.target}|长度{len(body.target)}")
+        om.refresh_verify(conn, nid)
+        return {"结果": "成功", "半压态": om.half_state(conn, nid)}
 
 
 @router.post("/半压/收口")
@@ -364,6 +406,8 @@ def inflight_finish(body: InflightFinishIn):
         ).fetchone()
         if not row:
             raise HTTPException(404, "半压行不存在")
+        if row["state"] != "进行中":
+            raise HTTPException(409, f"半压行已收口:{row['state']}")
         state = "完成" if body.success else "失败"
         conn.execute("UPDATE inflight SET state=? WHERE id=?", (state, body.id))
         om.add_event(conn, nid, "半压收", f"{body.id}|{state}")
@@ -378,7 +422,22 @@ def verify_get():
         rows = conn.execute(
             "SELECT * FROM verify_proj WHERE node_id=? ORDER BY id", (nid,)
         ).fetchall()
-        return {"节点": nid, "投影": [row_dict(r) for r in rows], "压感": om.get_pressure(conn, nid)}
+        side = []
+        for n in conn.execute("SELECT id FROM nodes WHERE id<>?", (nid,)).fetchall():
+            nwm = om.get_watermarks(conn, int(n["id"]))
+            chs = om.confirmed_changes(conn, int(n["id"]))
+            diff = round(float(chs[-1]["after_crit"]) - float(chs[-1]["before_crit"]), 1) if chs else 0.0
+            side.append({"节点": int(n["id"]), "危": nwm.get("crit_pct"), "差": diff})
+        return {
+            "节点": nid,
+            "投影": [row_dict(r) for r in rows],
+            "压感": om.get_pressure(conn, nid),
+            "水位": om.get_watermarks(conn, nid),
+            "半压": om.half_state(conn, nid),
+            "改线": om.confirmed_changes(conn, nid),
+            "备旁读": side,
+            "处决口径": om.kill_basis(conn, nid, float((om.get_pressure(conn, nid) or {}).get("score") or 0)),
+        }
 
 
 @router.get("/急释")

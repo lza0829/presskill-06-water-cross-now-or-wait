@@ -126,5 +126,55 @@ def init_schema(conn: sqlite3.Connection) -> None:
           projection TEXT NOT NULL,
           at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS waterline_changes (
+          id INTEGER PRIMARY KEY,
+          node_id INTEGER NOT NULL,
+          before_crit REAL NOT NULL,
+          after_crit REAL NOT NULL,
+          before_low REAL,
+          before_high REAL,
+          after_low REAL,
+          after_high REAL,
+          before_half_present TEXT NOT NULL DEFAULT '无',
+          before_half_ids TEXT NOT NULL DEFAULT '',
+          before_half_target TEXT NOT NULL DEFAULT '',
+          before_half_target_len INTEGER NOT NULL DEFAULT 0,
+          score_at_change REAL NOT NULL,
+          half_present TEXT NOT NULL DEFAULT '无',
+          half_count INTEGER NOT NULL DEFAULT 0,
+          half_ids TEXT NOT NULL DEFAULT '',
+          half_target TEXT NOT NULL DEFAULT '',
+          half_target_len INTEGER NOT NULL DEFAULT 0,
+          listen_policy TEXT NOT NULL DEFAULT '无',
+          decision TEXT NOT NULL DEFAULT '仅改线',
+          status TEXT NOT NULL DEFAULT '未确认',
+          basis TEXT NOT NULL DEFAULT '常压',
+          exec_result TEXT NOT NULL DEFAULT '',
+          exec_basis TEXT NOT NULL DEFAULT '',
+          exec_at TEXT,
+          note TEXT NOT NULL DEFAULT '',
+          at TEXT NOT NULL
+        );
         """
     )
+    # 老库补列：半压目标串长度、听法、处决口径都要随账可读。
+    for _col, _decl in (
+        ("before_half_present", "TEXT NOT NULL DEFAULT '无'"),
+        ("before_half_ids", "TEXT NOT NULL DEFAULT ''"),
+        ("before_half_target", "TEXT NOT NULL DEFAULT ''"),
+        ("before_half_target_len", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        _ensure_column(conn, "waterline_changes", _col, _decl)
+    _ensure_column(conn, "inflight", "target_len", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(conn, "inflight", "listen_policy", "TEXT NOT NULL DEFAULT '无'")
+    _ensure_column(conn, "inflight", "basis", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "inflight", "finish_reason", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "kill_log", "basis", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "kill_log", "change_id", "INTEGER")
+    _ensure_column(conn, "kill_log", "listen_policy", "TEXT NOT NULL DEFAULT ''")
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+    names = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in names:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
